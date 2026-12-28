@@ -13,10 +13,10 @@
 ## 安装
 
 ```bash
-pi install npm:pi-continuity
+pi install ./pi-continuity
 ```
 
-推荐使用最新稳定版 Pi 和 Node.js 22.19+，Pi 需支持可操作会话边界。安装后重启 Pi 或执行 `/reload`，用 `/pi-continuity status` 确认。也可以改用 GitHub 安装：`pi install git:github.com/zhexusun10/pi-continuity`。SDK 用户应在执行任务的同一个 `AgentSession` 中加载并绑定扩展。
+推荐使用最新稳定版 Pi 和 Node.js 22.19+，Pi 需支持可操作会话边界。安装后重启 Pi 或执行 `/reload`，用 `/pi-continuity status` 确认。请先移除其他版本，避免重复加载。SDK 用户应在执行任务的同一个 `AgentSession` 中加载并绑定扩展。
 
 **可选额度监测**：本包不内置 pi-usage。如需检测提前恢复的额度，且尚未安装 pi-usage，请运行 `pi install npm:@narumitw/pi-usage` 后重载。它是独立扩展，有自己的界面和服务商集成。不安装也能使用明确冷却时间和有界轮询。
 
@@ -58,7 +58,7 @@ JSON 字段如 `retry_after`、`retryAfterMs`、`cooldown_seconds`、`retry_afte
 
 若出现多个有效提示，取最长等待。`~`、`≈`、`about`、`approximately` 增加最小已声明单位的一半作为取整余量：`~2 min` 加 30 秒，`~2 s` 加 500 毫秒；保留原先 Codex `Try again in ~N min.` 的 30 秒余量。负数、NaN/Infinity、不安全数值、科学计数法、损坏的组合和月份等不支持的单位不解析，也不把 timeout、请求 ID 或普通输出中的数字当重试时间。
 
-明确时间的恢复计入总预算，不占 stream 子预算，也不被 10 秒 stream 上限截短。只有已识别的用量限额缺少有效时间，且没有可用的 pi-usage 重置时间时，才按配置的间隔轮询；轮询有独立窗口，不占总恢复次数。`--continuity=false` 或 `--continuity-max-resumes=0` 关闭这两条路径。认证、安全和上下文错误不会因 cooldown 提示而恢复；无有效时间提示的 billing/quota 耗尽保持终态。
+明确时间的恢复计入总预算，不占 stream 子预算，也不被 60 秒 stream 上限截短。只有已识别的用量限额缺少有效时间，且没有可用的 pi-usage 重置时间时，才按配置的间隔轮询；轮询有独立窗口，不占总恢复次数。`--continuity=false` 或 `--continuity-max-resumes=0` 关闭这两条路径。认证、安全和上下文错误不会因 cooldown 提示而恢复；无有效时间提示的 billing/quota 耗尽保持终态。
 
 **轮询设置**：用 `--continuity-usage-poll-hours` 设置总时长，用 `--continuity-usage-poll-minutes` 设置重试间隔，两者均支持小数。每个请求的规则相同，最后一次等待按剩余时间缩短。例如总时长 `0.25` 小时、间隔 `6` 分钟，若每次立即收到限额错误，就会在第 6、12、15 分钟尝试。每次轮询都可能发起真实模型请求。总时长设为 `0` 只关闭兜底模型重试，不影响 pi-usage 复查。服务商明确给出的冷却时间优先，不提前重试。
 
@@ -89,9 +89,9 @@ JSON 字段如 `retry_after`、`retryAfterMs`、`cooldown_seconds`、`retry_afte
 
 | 高级参数 | 默认值 | 含义 |
 | --- | ---: | --- |
-| `--continuity-stream-retries` | `12` | stream/空响应/未知错误共享子上限；默认前 3 次 5 秒，其后 9 次 10 秒。 |
+| `--continuity-stream-retries` | `12` | stream/空响应/未知错误共享子上限；每次模型成功输出后重置。 |
 | `--continuity-unknown-retries` | `2` | 未诊断错误的独立子上限，仍受 stream/总预算约束；`0` 禁用此兜底。 |
-| `--continuity-stream-delay-ms` | `5000` | live boundary 的基础等待；后续阶段用 2 倍，最多 10 秒。 |
+| `--continuity-stream-delay-ms` | `5000` | live boundary 的基础等待；每次短重试后翻倍，最多 60 秒。 |
 | `--continuity-tool-tail` | `true` | 故意使用 terminal/handoff 工具结束时可设为 `false`。 |
 
 ```bash
@@ -101,7 +101,7 @@ pi --continuity-stream-delay-ms 5000
 pi --continuity-tool-tail=false
 ```
 
-预算按真实新用户请求重置，不按原生 retry 的每次 `agent_start` 重置。它们不限制原生/provider 内部 retry、正常工具循环或嵌套请求，不是全局费用预算；无人值守仍须设置 harness 总时间和调用/token 上限。
+成功输出可见文字或工具调用后，重置两个短重试子上限和等待时间。总预算仅在真实新用户请求时重置，不按原生 retry 的每次 `agent_start` 重置。它们不限制原生/provider 内部 retry、正常工具循环或嵌套请求，不是全局费用预算；无人值守仍须设置 harness 总时间和调用/token 上限。
 
 ## 集成与限制
 

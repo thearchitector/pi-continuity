@@ -18,10 +18,11 @@ These benchmark observations motivate a concrete engineering question: when a re
 ## Install
 
 ```bash
-pi install npm:pi-continuity
+# From the directory containing this fork:
+pi install ./pi-continuity
 ```
 
-Use the latest stable Pi with Node.js 22.19+ and actionable session boundaries. Restart Pi or run `/reload`, then check `/pi-continuity status`. To install from GitHub instead, use `pi install git:github.com/zhexusun10/pi-continuity`. SDK users must load and bind the extension to the same `AgentSession` used for model runs.
+Use the latest stable Pi with Node.js 22.19+ and actionable session boundaries. Restart Pi or run `/reload`, then check `/pi-continuity status`. Load only one copy: remove any upstream installation first. SDK users must load and bind the extension to the same `AgentSession` used for model runs.
 
 **Optional quota monitoring:** If you want early refill detection and don't already have [pi-usage](https://www.npmjs.com/package/@narumitw/pi-usage), install it separately with `pi install npm:@narumitw/pi-usage` and reload. It is a separate extension with its own UI and provider integrations. Without it, explicit cooldowns and bounded fallback polling still work.
 
@@ -33,7 +34,7 @@ Use the latest stable Pi with Node.js 22.19+ and actionable session boundaries. 
 | A failed provider stream, including `terminated` / `TypeError: terminated` | Lets native retry run first, then schedules bounded fallback if needed. No checkpoint or hidden prompt is injected. |
 | Explicit retry guidance: `cooldown: 12s`, `Try again in ~N min.`, `Retry-After`, etc. | Waits the advertised duration before native retry or fallback. Supports milliseconds through days, compounds, common minute misspellings, and explicit retry fields. |
 | Provider usage limit **without** a reset time (for example `Codex error: The usage limit has been reached`) | Tries an optional [pi-usage reset lookup](#usage-limits) first. Otherwise retries on a fixed schedule (default: every 10 minutes for up to 5 hours), then stops and preserves the raw failure. |
-| Generic `Error: {"detail":"Bad Request"}`, missing error details, or unrecognized provider errors | Tries at most **2** extra recoveries by default, also consuming the shared stream and total budgets. Known permanent causes are excluded first. This is a bounded fallback, not evidence that a 400 error is transient. |
+| Generic `Error: {"detail":"Bad Request"}`, missing error details, or unrecognized provider errors | Tries at most **2** extra recoveries between successful model turns by default, also consuming the shared stream and total budgets. Known permanent causes are excluded first. This is a bounded fallback, not evidence that a 400 error is transient. |
 | Successful but empty or reasoning-only output with no visible answer/tool call | Omits the incomplete assistant response and requests another model turn using the bounded stream-recovery budget. |
 | A run that ends with a tool call after the tool result | Keeps the completed tool result and requests one next model turn at `agent_before_settle`; it does not add a synthetic user instruction or rerun the tool. |
 
@@ -51,7 +52,7 @@ For an interrupted assistant response, the extension reads the projected session
 
 No checkpoint text, quoted partial, or hidden instruction from the interrupted response is added to model context. The next request sees the original task and any completed tool results, with broken protocol blocks omitted. Reasoning in earlier completed assistant turns is not stripped by this extension.
 
-All extension-owned waits run at `turn_end`, where the public cancellation signal is live; settlement never sleeps. Short stream/empty/unknown recovery uses the staged delay and spending caps, with a separate default ceiling of 2 unknown-error attempts. Native retry still gets first refusal after waiting and may apply its own backoff, so native-recognized errors can wait longer than with Pi alone. Cancellation, queued input, or disabling recovery interrupts the wait; directly queued work is polled once per second. Error-turn `continue` alone cannot replace the wait because core hard-exits finalized errors. Settlement respects pending continuations.
+All extension-owned waits run at `turn_end`, where the public cancellation signal is live; settlement never sleeps. Short stream/empty/unknown recovery uses exponential backoff. A successful model turn with visible text or a tool call resets both short retry counters and the delay. Empty replies and native retry starts do not. Native retry still gets first refusal after waiting and may apply its own backoff, so native-recognized errors can wait longer than with Pi alone. Cancellation, queued input, or disabling recovery interrupts the wait; directly queued work is polled once per second. Error-turn `continue` alone cannot replace the wait because core hard-exits finalized errors. Settlement respects pending continuations.
 
 When input is queued after an error, the assistant tail is retained until Pi selects that input, then omitted by the context hook. This avoids delaying follow-up input by an extra old-task request, without injecting partial text or hidden instructions.
 
@@ -87,7 +88,7 @@ Each monitored wait is limited to **30 days** from the first accepted forecast, 
 
 The wait runs at `turn_end`, while Pi's public cancellation signal is still active, **before** native retries can ignore the reset time. After waiting, native recovery gets first refusal; otherwise `agent_before_settle` requests the next model turn. Escape/SDK abort, `/pi-continuity off`, new input, session reset, or shutdown interrupts the wait. Directly queued SDK input is checked at least once per second. `/pi-continuity status` shows the remaining wait and poll progress. Keep Pi running; restart/reload does not restore a pending timer.
 
-Timed-limit continuations count toward `--continuity-max-resumes`, not the stream sub-cap. Fallback polling uses its own time and attempt limits instead. `--continuity-stream-retries=0` and the 10-second stream delay cap do not disable or shorten either usage-limit path. Authentication, safety, and input-context errors remain excluded even if they contain usage-limit wording. Without valid retry guidance, `insufficient_quota`, `quota exceeded`, `out of budget`, `billing`, and `available balance` remain terminal.
+Timed-limit continuations count toward `--continuity-max-resumes`, not the stream sub-cap. Fallback polling uses its own time and attempt limits instead. `--continuity-stream-retries=0` and the 60-second stream delay cap do not disable or shorten either usage-limit path. Authentication, safety, and input-context errors remain excluded even if they contain usage-limit wording. Without valid retry guidance, `insufficient_quota`, `quota exceeded`, `out of budget`, `billing`, and `available balance` remain terminal.
 
 ## Controls
 
@@ -112,9 +113,9 @@ Timed-limit continuations count toward `--continuity-max-resumes`, not the strea
 
 | Advanced flags | Default | Meaning |
 | --- | ---: | --- |
-| `--continuity-stream-retries` | `12` | Shared cap for extra stream/empty/unknown recoveries after native retry. Default phases: 3 attempts at 5 seconds, then 9 at 10 seconds. `0` disables these fallbacks. |
-| `--continuity-unknown-retries` | `2` | Additional cap for undiagnosed errors, also bounded by stream/total caps even with `max-resumes=unlimited`. `0` disables unknown-error recovery. |
-| `--continuity-stream-delay-ms` | `5000` | Live-boundary delay before native recovery or fallback. Extension attempts 1–3 use the base; later phases use 2x, capped at 10 seconds. |
+| `--continuity-stream-retries` | `12` | Shared cap for extra stream/empty/unknown recoveries between successful turns. `0` disables these fallbacks. |
+| `--continuity-unknown-retries` | `2` | Additional cap for undiagnosed errors between successful turns, also bounded by stream/total caps even with `max-resumes=unlimited`. `0` disables unknown-error recovery. |
+| `--continuity-stream-delay-ms` | `5000` | Live-boundary delay before native recovery or fallback. Doubles after each short recovery, capped at 60 seconds (default: 5, 10, 20, 40, then 60 seconds). |
 | `--continuity-tool-tail` | `true` | Recover a settled tool-call ending. Set `false` for intentionally terminal structured-output or handoff tools. |
 
 Boolean flags take explicit values such as `--continuity=false`; they are not presence-only flags. Polling does not consume `--continuity-max-resumes`, but `--continuity=false` or `--continuity-max-resumes=0` disables it along with other extension recovery.
@@ -126,7 +127,7 @@ pi --continuity-stream-delay-ms 5000
 pi --continuity-tool-tail=false
 ```
 
-Budgets reset on an actual new user request, not on every `agent_start` emitted by native retry. The extension total cap and stream sub-cap limit extension-scheduled turns; Pi native retries, provider-internal retries, normal tool loops, and nested model calls have their own policies. These are not global cost budgets. Use a harness-level deadline and token/call budget for unattended runs.
+For long tasks, `pi --continuity-max-resumes unlimited` removes the cumulative 16-continuation limit. A bare `Codex error: Request blocked.` still gets at most two extra attempts without progress by default. The total counter resets only on an actual new user request. The extension total cap and stream sub-cap limit extension-scheduled turns; Pi native retries, provider-internal retries, normal tool loops, and nested model calls have their own policies. These are not global cost budgets. Use a harness-level deadline and token/call budget for unattended runs.
 
 ## CLI, SDK, and core-loop boundaries
 
@@ -169,11 +170,8 @@ The repository also contains optional illustration tooling. See [docs/assets.md]
 ## Update and remove
 
 ```bash
-pi update npm:pi-continuity
-pi remove npm:pi-continuity
-# For GitHub installations:
-pi update git:github.com/zhexusun10/pi-continuity
-pi remove git:github.com/zhexusun10/pi-continuity
+# Update the local checkout directly. To uninstall from its parent directory:
+pi remove ./pi-continuity
 ```
 
 Restart Pi or run `/reload` afterwards. Removing the extension stops future recovery but does not erase existing session entries.

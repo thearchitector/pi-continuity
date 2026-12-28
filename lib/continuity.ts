@@ -27,13 +27,12 @@ export const USAGE_POLL_MAX_ATTEMPTS = Math.ceil(USAGE_POLL_WINDOW_MS / USAGE_PO
 export const DEFAULT_STREAM_RETRIES = 12;
 export const DEFAULT_UNKNOWN_RETRIES = 2;
 export const DEFAULT_STREAM_DELAY_MS = 5_000;
-export const EXTENDED_STREAM_DELAY_MS = 10_000;
+export const MAX_STREAM_DELAY_MS = 60_000;
 export const DEFAULT_OPTIONS: Readonly<ContinuityOptions> = Object.freeze({
   enabled: true, maxResumes: 16, usageLookup: true, toolTail: true,
   usagePollWindowMs: USAGE_POLL_WINDOW_MS, usagePollIntervalMs: USAGE_POLL_DELAY_MS,
   streamRetries: DEFAULT_STREAM_RETRIES, unknownRetries: DEFAULT_UNKNOWN_RETRIES, streamDelayMs: DEFAULT_STREAM_DELAY_MS,
 });
-export const MAX_STREAM_DELAY_MS = EXTENDED_STREAM_DELAY_MS;
 export const CONTINUATION_TYPE = "pi-continuity";
 export const CHECKPOINT_TYPE = "pi-continuity-checkpoint";
 
@@ -231,8 +230,8 @@ export function parseUsagePollMs(value: boolean | string | undefined, unit: "hou
 
 export function streamDelay(base: number, attempt: number): number {
   const safeBase = typeof base === "number" && Number.isFinite(base) && base > 0 ? base : 0;
-  const phaseDelay = attempt > 3 ? Math.min(safeBase * 2, MAX_STREAM_DELAY_MS) : safeBase;
-  return Math.min(phaseDelay, MAX_STREAM_DELAY_MS);
+  if (!safeBase) return 0;
+  return Math.min(safeBase * 2 ** Math.max(0, attempt - 1), MAX_STREAM_DELAY_MS);
 }
 
 /** All short fallbacks share the existing stream and total spending limits. */
@@ -244,13 +243,21 @@ export function usesStreamBudget(reason: RecoveryReason): boolean {
 export class RecoveryBudget {
   total = 0;
   streams = 0;
+  unknowns = 0;
   counts: Record<RecoveryReason, number> = {
     truncation: 0, "stream-error": 0, "unknown-error": 0, "usage-limit": 0, "empty-response": 0, "tool-tail": 0,
   };
 
+  // Only the short-recovery streak renews. Keep the request's hard limit,
+  // audit counts and continuation sequence intact across successful turns.
+  progress(): void {
+    this.streams = 0;
+    this.unknowns = 0;
+  }
+
   canResume(reason: RecoveryReason, options: ContinuityOptions): boolean {
     if (!options.enabled || this.total >= options.maxResumes) return false;
-    if (reason === "unknown-error" && this.counts[reason] >= options.unknownRetries) return false;
+    if (reason === "unknown-error" && this.unknowns >= options.unknownRetries) return false;
     return !usesStreamBudget(reason) || this.streams < options.streamRetries;
   }
 
@@ -258,6 +265,7 @@ export class RecoveryBudget {
     this.total++;
     this.counts[reason]++;
     if (usesStreamBudget(reason)) this.streams++;
+    if (reason === "unknown-error") this.unknowns++;
   }
 }
 

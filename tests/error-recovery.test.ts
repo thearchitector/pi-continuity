@@ -10,6 +10,7 @@ const failure = (errorMessage = 'Error: {"detail":"Bad Request"}', text = "parti
 
 for (const errorMessage of [
   'Error: {"detail":"Bad Request"}', '{"detail":"Bad Request"}',
+  "Codex error: Request blocked.",
   '400 {"detail":"Bad Request"}', "Bad Request", "unknown error", "An unexpected provider failure",
 ]) {
   test(`bounded fallback for an undiagnosed provider error: ${errorMessage}`, async (t) => {
@@ -144,23 +145,28 @@ test("unknown fallback preserves raw failure/usage without injecting interrupted
   assert.deepEqual(h.errors, []);
 });
 
-test("unknown fallback budget survives normal tool progress and resets for new user input", async (t) => {
-  const h = await createHarness({ flags: { "continuity-unknown-retries": "1" }, tools: [{
+test("isolated Codex errors renew both short budgets after successful model turns", async (t) => {
+  const h = await createHarness({ flags: {
+    "continuity-unknown-retries": "1", "continuity-stream-retries": "1", "continuity-max-resumes": "unlimited",
+  }, tools: [{
     name: "step", label: "Step", description: "Test tool", parameters: Type.Object({}),
     async execute() { return { content: [{ type: "text", text: "progress" }], details: undefined }; },
   }] });
   t.after(h.cleanup);
+  const blocked = () => failure("Codex error: Request blocked.");
   h.setResponses([
-    failure(), fauxAssistantMessage(fauxToolCall("step", {}), { stopReason: "toolUse" }),
-    failure("Different unrecognized failure"), fauxAssistantMessage("unused"),
+    ...Array.from({ length: 20 }, () => [
+      blocked(), fauxAssistantMessage(fauxToolCall("step", {}), { stopReason: "toolUse" }),
+    ]).flat(),
+    blocked(), blocked(), fauxAssistantMessage("unused"),
   ]);
   await h.session.prompt("First task");
-  assert.equal(h.requests.length, 3);
-  assert.equal(h.continuations().length, 1);
-  h.setResponses([failure(), fauxAssistantMessage("done")]);
+  assert.equal(h.requests.length, 42);
+  assert.equal(h.continuations().length, 21);
+  h.setResponses([blocked(), fauxAssistantMessage("done")]);
   await h.session.prompt("Second task");
-  assert.equal(h.requests.length, 5);
-  assert.equal(h.continuations().length, 2);
+  assert.equal(h.requests.length, 44);
+  assert.equal(h.continuations().length, 22);
   assert.deepEqual(h.errors, []);
 });
 
@@ -206,6 +212,32 @@ for (const errorMessage of [
     assert.deepEqual(h.errors, []);
   });
 }
+
+test("a block streak backs off; successful tool use resets the delay but not the hard cap", async (t) => {
+  const h = await createHarness({ flags: {
+    "continuity-stream-delay-ms": "5000", "continuity-max-resumes": "3",
+  }, tools: [{
+    name: "step", label: "Step", description: "Test tool", parameters: Type.Object({}),
+    async execute() { return { content: [{ type: "text", text: "progress" }], details: undefined }; },
+  }] });
+  const clock = fakeClock(t);
+  t.after(async () => { await h.session.abort(); h.cleanup(); });
+  const blocked = () => failure("Codex error: Request blocked.");
+  h.setResponses([blocked(), blocked(), fauxAssistantMessage(fauxToolCall("step", {}), { stopReason: "toolUse" }),
+    blocked(), blocked(), fauxAssistantMessage("unused")]);
+  const run = h.session.prompt("Task");
+  for (const [requests, delay] of [[1, 5000], [2, 10000], [4, 5000]] as const) {
+    await until(() => h.requests.length === requests && clock.pending() > 0);
+    clock.advance(delay - 1);
+    assert.equal(h.requests.length, requests);
+    clock.advance(1);
+  }
+  await run;
+  assert.equal(h.requests.length, 5);
+  assert.equal(h.continuations().length, 3);
+  assert.equal(clock.pending(), 0);
+  assert.deepEqual(h.errors, []);
+});
 
 test("unknown recovery waits once at the live boundary, not again at settlement", async (t) => {
   const h = await createHarness({ flags: { "continuity-stream-delay-ms": "5000" } });

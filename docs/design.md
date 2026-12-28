@@ -73,9 +73,9 @@ Normal tools continue natively without an extra extension turn. A terminating to
 Defaults per actual user request:
 
 - Total extension continuations: **16**.
-- Shared stream/empty/unknown continuations: **12**.
+- Shared stream/empty/unknown continuations: **12** between successful model turns.
 - Unknown errors: an additional **2**-attempt sub-cap, inside both other caps.
-- Short delay: first 3 extension phases use **5 seconds**, later phases **10 seconds**; configurable base, capped at 10000 ms.
+- Short delay: **5 seconds** initially, doubling after each short recovery up to **60 seconds**. A completed model turn with visible text or a tool call resets this delay and both short counters, not the request total or per-reason history.
 - `0` disables the corresponding recovery path. `max-resumes=unlimited` removes only the total cap, not sub-caps.
 
 Missing/unknown errors, including generic `Bad Request`, are not labeled proven transient; they receive only the small unknown budget. Diagnosed authentication, permission, safety, request validation, certificate, explicit cancellation, and local programming failures are excluded first. Input-context overflow stays with Pi's compaction path. Successful final text, pending/deferred responses, and ordinary tool errors are not recovery signals. A reasoning-only successful response without visible text or tools uses bounded empty-response recovery.

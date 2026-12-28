@@ -63,15 +63,15 @@ export default function piContinuity(pi: ExtensionAPI): void {
     description: "Minutes between usage rechecks or fallback retries (positive decimal)",
   });
   pi.registerFlag("continuity-stream-retries", {
-    type: "string", default: String(DEFAULT_STREAM_RETRIES), description: "Shared stream/empty/unknown recovery cap after native retries (0 disables)",
+    type: "string", default: String(DEFAULT_STREAM_RETRIES), description: "Shared stream/empty/unknown recovery cap between successful turns (0 disables)",
   });
   pi.registerFlag("continuity-unknown-retries", {
     type: "string", default: String(DEFAULT_UNKNOWN_RETRIES),
-    description: "Extra recoveries for undiagnosed errors (also bounded by stream/total caps; 0 disables)",
+    description: "Undiagnosed recoveries between successful turns (also bounded by stream/total caps; 0 disables)",
   });
   pi.registerFlag("continuity-stream-delay-ms", {
     type: "string", default: String(DEFAULT_STREAM_DELAY_MS),
-    description: "Live recovery delay in ms; first 3 use the base, later attempts use 2x (capped at 10000)",
+    description: "Initial recovery delay in ms; doubles per short recovery up to 60000, resets on success",
   });
   pi.registerFlag("continuity-tool-tail", {
     type: "string", default: "true", description: "Continue a settled tool-call ending (true|false)",
@@ -297,6 +297,13 @@ export default function piContinuity(pi: ExtensionAPI): void {
     };
     const reason = recoveryReason(last.message);
     if (event.outcome === "aborted" || ctx.signal?.aborted) return;
+    // A native retry also starts a new run. Only a completed, visible answer
+    // or tool call demonstrates a successful model turn, not an empty response.
+    if (event.outcome === "completed" && projected &&
+      (projected.stopReason === "stop" || projected.stopReason === "toolUse") &&
+      (reason === "tool-tail" || reason === undefined)) {
+      budget.progress();
+    }
     if (!reason || !eligible(reason)) {
       const entries = omitRecoveryArtifacts(event.entries, event);
       return entries.length > event.entries.length ? { entries } : undefined;
@@ -389,8 +396,9 @@ export default function piContinuity(pi: ExtensionAPI): void {
       }
       if (ctx.hasUI) ctx.ui.notify([
         `pi-continuity: ${options.enabled ? "on" : "off"}; tool-tail ${options.toolTail ? "on" : "off"}; pi-usage lookup ${options.usageLookup ? "on" : "off"}`,
-        `Last/current user request: ${budget.total}/${options.maxResumes === Infinity ? "unlimited" : options.maxResumes} extra continuations; ${budget.streams}/${options.streamRetries} shared stream/empty/unknown recoveries.`,
-        `Truncation ${budget.counts.truncation}; stream errors ${budget.counts["stream-error"]}; unknown errors ${budget.counts["unknown-error"]}/${options.unknownRetries}; usage limits/cooldowns ${budget.counts["usage-limit"]}; empty responses ${budget.counts["empty-response"]}; tool tails ${budget.counts["tool-tail"]}.`,
+        `Last/current user request: ${budget.total}/${options.maxResumes === Infinity ? "unlimited" : options.maxResumes} extra continuations.`,
+        `Since successful turn: ${budget.streams}/${options.streamRetries} stream/empty/unknown recoveries; ${budget.unknowns}/${options.unknownRetries} unknown.`,
+        `Truncation ${budget.counts.truncation}; stream errors ${budget.counts["stream-error"]}; unknown errors ${budget.counts["unknown-error"]}; usage limits/cooldowns ${budget.counts["usage-limit"]}; empty responses ${budget.counts["empty-response"]}; tool tails ${budget.counts["tool-tail"]}.`,
         ...(waiting ? [waiting.retryAt === undefined ? "Checking pi-usage reset." :
           waiting.fromUsage ? `Expected reset in ${formatDelayMs(waiting.retryAt - Date.now())}; rechecking every ${formatDelayMs(options.usagePollIntervalMs)}.` :
           `Next recovery in ${formatDelayMs(waiting.retryAt - Date.now())}.`] : []),

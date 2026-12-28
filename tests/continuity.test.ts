@@ -120,15 +120,19 @@ test("deprecated partial helpers remain compatible", () => {
   assert.equal(limitPartial("discarded", 0), "");
 });
 
-test("total and stream budgets do not reset on successful tool progress", () => {
+test("successful progress renews short retries but not the request total", () => {
   const options = { ...DEFAULT_OPTIONS, maxResumes: 3, streamRetries: 1 };
   const budget = new RecoveryBudget();
   budget.record("stream-error");
   assert.equal(budget.canResume("stream-error", options), false);
   assert.equal(budget.canResume("empty-response", options), false);
   assert.equal(budget.canResume("truncation", options), true);
+  budget.progress();
+  assert.equal(budget.canResume("stream-error", options), true);
+  assert.equal(budget.counts["stream-error"], 1);
   budget.record("truncation");
   budget.record("tool-tail");
+  budget.progress();
   assert.equal(budget.canResume("truncation", options), false);
   assert.equal(new RecoveryBudget().canResume("truncation", { ...options, enabled: false }), false);
   assert.equal(new RecoveryBudget().canResume("truncation", { ...options, maxResumes: 0 }), false);
@@ -173,15 +177,16 @@ test("valued boolean flags work with --flag=false, unlike Pi's presence-only boo
   assert.throws(() => parseBoolean("no", "enabled", true), /true or false/);
 });
 
-test("stream recovery uses three 5-second defaults then nine 10-second delays", () => {
+test("stream recovery doubles its delay up to one minute", () => {
   assert.equal(DEFAULT_OPTIONS.streamRetries, DEFAULT_STREAM_RETRIES);
   assert.equal(DEFAULT_OPTIONS.streamDelayMs, DEFAULT_STREAM_DELAY_MS);
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => streamDelay(DEFAULT_STREAM_DELAY_MS, n)), [
-    5_000, 5_000, 5_000,
-    10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000,
+    5_000, 10_000, 20_000, 40_000,
+    60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000,
   ]);
   assert.equal(streamDelay(0, 1), 0);
-  assert.equal(streamDelay(100_000, 4), 10_000);
+  assert.equal(streamDelay(100_000, 4), 60_000);
+  assert.equal(streamDelay(0, 10_000), 0);
 });
 
 test("backoff honors cancellation and removes abort listeners", async () => {
